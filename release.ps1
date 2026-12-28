@@ -7,6 +7,8 @@ param(
     [switch]$SkipPublish
 )
 $ErrorActionPreference = 'Stop'
+# git piše UTF-8; bez ovoga PowerShell čita opis kao OEM i kvari č, š, ž i navodnike.
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $Name = 'zaduzenja'
 $ExpectedPackage = 'com.zaduzenja.app'
 $ExpectedSha1 = '1ba8c0aab7cd5be3af2c1099443d5c6375b06b55'
