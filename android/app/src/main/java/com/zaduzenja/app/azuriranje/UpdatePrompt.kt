@@ -8,6 +8,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -15,6 +16,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,18 +35,23 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal const val UPDATE_PROMPT_LATER = "Kasnije"
-internal const val UPDATE_PROMPT_CONFIRM = "Preuzmi"
+internal const val UPDATE_PROMPT_CONFIRM = "Ažuriraj"
 internal const val UPDATE_CHECK_LABEL = "Proveri ažuriranje"
-internal const val UPDATE_DOWNLOAD_TEXT =
-    "Preuzimanje je u pregledaču. Kad se završi, otvori fajl i dodirni „Ažuriraj“. " +
-        "Ako Play Protect ponudi skeniranje, prihvati ga."
-internal const val UPDATE_NO_BROWSER_TEXT = "Na telefonu nema pregledača koji može da preuzme fajl."
+internal const val UPDATE_PERMISSION_TEXT =
+    "Dozvoli „Instaliraj nepoznate aplikacije“ za Zaduženja u podešavanjima koja su se otvorila, " +
+        "pa se vrati nazad; preuzimanje kreće samo."
+
+internal const val UPDATE_INSTALLING_TEXT = "Instaliram... aplikacija će se zatvoriti, pa je otvori ponovo."
+internal const val UPDATE_INSTALL_TIMEOUT_TEXT =
+    "Telefon još nije završio instalaciju. Ako te je Play Protect nešto pitao, odgovori, pa probaj ponovo."
 internal const val UPDATE_CHECK_FAILED_TEXT =
     "Provera nije uspela: nema interneta ili GitHub ne odgovara. Probaj ponovo."
+private const val UPDATE_INSTALL_TIMEOUT_MS = 90_000L
 private const val UPDATE_CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000L
 
 internal fun updatePromptTitle(update: AvailableUpdate): String = "Stigla je verzija ${update.version}"
@@ -110,13 +118,75 @@ internal fun UpdatePromptHost(firstLaunch: Boolean = false, otherDialogOpen: Boo
     UpdatePromptDialog(update = available, onDismiss = { dismissed = true })
 }
 
-/** „Stigla je verzija X“: izmene iz release-a, pa preuzimanje u pregledaču. */
+/** „Stigla je verzija X“: izmene iz release-a, pa preuzimanje sa napretkom i sistemska instalacija. */
 @Composable
 internal fun UpdatePromptDialog(update: AvailableUpdate, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    var opened by remember { mutableStateOf<Boolean?>(null) }
+    val scope = rememberCoroutineScope()
+    var progress by remember { mutableStateOf<Int?>(null) }
+    var message by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    // Posle dozvole „Instaliraj nepoznate aplikacije“ preuzimanje kreće samo kad se korisnik vrati.
+    var waitingForPermission by remember { mutableStateOf(false) }
+    // APK je kod sistema: dugmad su zaključana dok se aplikacija ne zameni (proces se tada ugasi)
+    // ili sistem ne javi neuspeh / otkazivanje.
+    var installing by remember { mutableStateOf(false) }
+    val busy = progress != null || installing
+
+    val failure by UpdateInstallFailures.events.collectAsState()
+    // Neuspeh iz ranijeg pokušaja se ne računa; prati se samo onaj posle ovog predavanja sistemu.
+    var failureBeforeInstall by remember { mutableStateOf(UpdateInstallFailures.events.value) }
+    LaunchedEffect(failure) {
+        val current = failure
+        if (current != null && current !== failureBeforeInstall) {
+            installing = false
+            message = current.message to true
+        }
+    }
+    LaunchedEffect(installing) {
+        if (!installing) return@LaunchedEffect
+        // Ako sistem ne javi ništa (npr. prozor za potvrdu je samo sklonjen), dugme se vraća.
+        delay(UPDATE_INSTALL_TIMEOUT_MS)
+        installing = false
+        message = UPDATE_INSTALL_TIMEOUT_TEXT to true
+    }
+
+    val startInstall: () -> Unit = {
+        if (!busy) {
+            progress = 0
+            message = null
+            failureBeforeInstall = UpdateInstallFailures.events.value
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    downloadAndInstallUpdate(context, update) { percent ->
+                        scope.launch { progress = percent }
+                    }
+                }
+                progress = null
+                installing = result == UpdateInstallResult.Started
+                waitingForPermission = result == UpdateInstallResult.NeedsPermission
+                message = when (result) {
+                    UpdateInstallResult.Started -> null
+                    UpdateInstallResult.NeedsPermission -> UPDATE_PERMISSION_TEXT to false
+                    is UpdateInstallResult.Failed -> result.message to true
+                }
+            }
+        }
+    }
+    val currentStartInstall by rememberUpdatedState(startInstall)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, waitingForPermission) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && waitingForPermission && canInstallUpdates(context)) {
+                waitingForPermission = false
+                currentStartInstall()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!busy) onDismiss() },
         title = { Text(updatePromptTitle(update)) },
         text = {
             Column(
@@ -131,19 +201,47 @@ internal fun UpdatePromptDialog(update: AvailableUpdate, onDismiss: () -> Unit) 
                 if (update.notes.isNotBlank()) {
                     Text(text = update.notes, style = MaterialTheme.typography.bodyMedium)
                 }
-                opened?.let { ok ->
+                progress?.let { percent ->
                     Text(
-                        text = if (ok) UPDATE_DOWNLOAD_TEXT else UPDATE_NO_BROWSER_TEXT,
-                        color = if (ok) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error,
+                        text = "Preuzimam... $percent%",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.fillMaxWidth())
+                }
+                if (installing) {
+                    Text(
+                        text = UPDATE_INSTALLING_TEXT,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                message?.let { (text, isError) ->
+                    Text(
+                        text = text,
+                        color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
             }
         },
         confirmButton = {
-            Button(onClick = { opened = openUpdateDownload(context, update) }) { Text(UPDATE_PROMPT_CONFIRM) }
+            Button(onClick = startInstall, enabled = !busy) {
+                Text(
+                    when {
+                        progress != null -> "Preuzimam..."
+                        installing -> "Instaliram..."
+                        else -> UPDATE_PROMPT_CONFIRM
+                    }
+                )
+            }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(UPDATE_PROMPT_LATER) } }
+        dismissButton = {
+            TextButton(onClick = { if (!busy) onDismiss() }, enabled = !busy) {
+                Text(UPDATE_PROMPT_LATER)
+            }
+        }
     )
 }
 

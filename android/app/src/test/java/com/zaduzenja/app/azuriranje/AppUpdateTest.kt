@@ -1,5 +1,6 @@
 package com.zaduzenja.app.azuriranje
 
+import android.content.pm.PackageInstaller
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -57,5 +58,13 @@ class AppUpdateTest {
         assertNull(updateFromLatestLocation(null))
         assertNull(updateFromLatestLocation("https://github.com/Sogli031/zaduzenja/releases"))
         assertNull(updateFromLatestLocation("https://github.com/login?return_to=x"))
+    }
+
+    @Test
+    fun `blokada Play Protect-a ima svoju poruku`() {
+        val aborted = PackageInstaller.STATUS_FAILURE_ABORTED
+        assertTrue(updateInstallFailureText(aborted, "INSTALL_FAILED_VERIFICATION_FAILURE").contains("Play Protect"))
+        assertTrue(updateInstallFailureText(PackageInstaller.STATUS_FAILURE_BLOCKED).contains("Play Protect"))
+        assertTrue(updateInstallFailureText(aborted, "INSTALL_FAILED_ABORTED: User rejected permissions").contains("otkazano"))
     }
 }

@@ -104,7 +104,7 @@ if ($LASTEXITCODE -ne 0) { throw 'aapt2 ne može da pročita manifest' }
 $sensitive = @{ 'READ_SMS' = 'permission.READ_SMS'; 'RECEIVE_SMS' = 'permission.RECEIVE_SMS'
     'NotificationListener' = 'BIND_NOTIFICATION_LISTENER_SERVICE'; 'Accessibility' = 'BIND_ACCESSIBILITY_SERVICE'
     'InstallPackages' = 'permission.REQUEST_INSTALL_PACKAGES' }
-$allowedSensitive = @()
+$allowedSensitive = @('InstallPackages')
 $newSensitive = @($sensitive.Keys | Where-Object { $apkManifest.Contains($sensitive[$_]) -and $_ -notin $allowedSensitive })
 if ($newSensitive -and -not $AllowSensitive) { throw "Osetljiva dozvola zbog koje Play Protect blokira: $($newSensitive -join ', ')" }
 
