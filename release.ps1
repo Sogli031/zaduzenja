@@ -92,7 +92,7 @@ if ($badging -notmatch "name='$ExpectedPackage'" -or $badging -notmatch "version
     throw "APK nije $ExpectedPackage $version`: $badging"
 }
 
-# Play Protect i tiho ažuriranje (..\CLAUDE.md, „Ažuriranje iz aplikacije i Play Protect“).
+# Play Protect (..\CLAUDE.md, „Ažuriranje iz aplikacije i Play Protect“).
 $aaptCheck = Get-ChildItem "$env:LOCALAPPDATA\Android\Sdk\build-tools\*\aapt2.exe" | Sort-Object FullName | Select-Object -Last 1
 $apkInfo = (& $aaptCheck.FullName dump badging $apk) -join "`n"
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 ne može da pročita APK' }
@@ -102,7 +102,8 @@ if ($apkInfo -match 'application-debuggable') { throw 'APK je debuggable' }
 $apkManifest = (& $aaptCheck.FullName dump xmltree --file AndroidManifest.xml $apk) -join "`n"
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 ne može da pročita manifest' }
 $sensitive = @{ 'READ_SMS' = 'permission.READ_SMS'; 'RECEIVE_SMS' = 'permission.RECEIVE_SMS'
-    'NotificationListener' = 'BIND_NOTIFICATION_LISTENER_SERVICE'; 'Accessibility' = 'BIND_ACCESSIBILITY_SERVICE' }
+    'NotificationListener' = 'BIND_NOTIFICATION_LISTENER_SERVICE'; 'Accessibility' = 'BIND_ACCESSIBILITY_SERVICE'
+    'InstallPackages' = 'permission.REQUEST_INSTALL_PACKAGES' }
 $allowedSensitive = @()
 $newSensitive = @($sensitive.Keys | Where-Object { $apkManifest.Contains($sensitive[$_]) -and $_ -notin $allowedSensitive })
 if ($newSensitive -and -not $AllowSensitive) { throw "Osetljiva dozvola zbog koje Play Protect blokira: $($newSensitive -join ', ')" }
