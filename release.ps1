@@ -26,6 +26,36 @@ $gradle = Get-Content 'android\app\build.gradle.kts' -Raw
 $version = [regex]::Match($gradle, 'versionName\s*=?\s*"([^"]+)"').Groups[1].Value
 if (-not $version) { throw 'versionName nije nađen' }
 
+# Provere pre objave: kod je push-ovan, a versionName i versionCode su veći od poslednje objave.
+# Telefon ne nudi istu ili stariju verziju, a APK sa manjim versionCode-om odbija da instalira.
+if (-not $SkipPublish) {
+    & $Git fetch --quiet origin
+    if ($LASTEXITCODE -ne 0) { throw 'git fetch nije uspeo' }
+    $branch = & $Git rev-parse --abbrev-ref HEAD
+    & $Git merge-base --is-ancestor HEAD "refs/remotes/origin/$branch"
+    if ($LASTEXITCODE -ne 0) { throw "Poslednji commit nije push-ovan na origin/$branch" }
+    $latestTag = & $Gh release view --repo $Repo --json tagName --jq .tagName
+    if ($LASTEXITCODE -eq 0 -and $latestTag) {
+        if ([version]$version -le [version]$latestTag.TrimStart('v')) { throw "Verzija $version nije novija od objavljene $latestTag" }
+        $codePattern = 'versionCode\s*=?\s*(\d+)'
+        $versionCode = [int][regex]::Match($gradle, $codePattern).Groups[1].Value
+        $oldGradle = (& $Git show "${latestTag}:android/app/build.gradle.kts") -join "`n"
+        $oldCode = [regex]::Match($oldGradle, $codePattern).Groups[1].Value
+        if (-not $oldCode) {
+            # Tag nije u ovom repozitorijumu: broj se čita iz objavljenog APK-a.
+            $oldDir = Join-Path $env:TEMP "prev-$latestTag-$(Split-Path $Repo -Leaf)"
+            & $Gh release download $latestTag --repo $Repo --pattern '*.apk' --dir $oldDir --clobber
+            $aapt = Get-ChildItem "$env:LOCALAPPDATA\Android\Sdk\build-tools\*\aapt2.exe" | Sort-Object FullName | Select-Object -Last 1
+            $oldApk = Get-ChildItem "$oldDir\*.apk" | Select-Object -First 1
+            $oldInfo = (& $aapt.FullName dump badging $oldApk.FullName) | Select-Object -First 1
+            $oldCode = [regex]::Match($oldInfo, "versionCode='(\d+)'").Groups[1].Value
+            Remove-Item $oldDir -Recurse -ErrorAction SilentlyContinue
+        }
+        if (-not $oldCode) { throw "versionCode za $latestTag nije nađen" }
+        if ($versionCode -le [int]$oldCode) { throw "versionCode $versionCode nije veći od objavljenog $oldCode" }
+    }
+}
+
 if (-not $Notes -and (Test-Path CHANGELOG.md)) {
     $changelog = Get-Content CHANGELOG.md -Raw -Encoding UTF8
     $pattern = '(?ms)^## \[' + [regex]::Escape($version) + '\][^\n]*\n(.*?)(?=^## \[|\z)'
@@ -87,3 +117,19 @@ Copy-Item $out $publishedApk -Force
 if ($LASTEXITCODE -ne 0) { throw "GitHub release v$version nije napravljen" }
 & $Git push origin "v$version"
 if ($LASTEXITCODE -ne 0) { throw "Tag v$version nije push-ovan" }
+
+# Provera kao iz aplikacije: releases/latest mora da daje baš ovaj APK.
+$checkFile = Join-Path $env:TEMP "check-v$version-$(Split-Path $publishedApk -Leaf)"
+$latestUrl = "https://github.com/$Repo/releases/latest/download/$(Split-Path $publishedApk -Leaf)"
+$live = $false
+foreach ($attempt in 1..10) {
+    try {
+        Invoke-WebRequest $latestUrl -OutFile $checkFile -UseBasicParsing
+        $live = (Get-FileHash $checkFile -Algorithm SHA256).Hash.ToLower() -eq $sha256
+    } catch { Write-Host "Provera objave: $($_.Exception.Message)" }
+    if ($live) { break }
+    Start-Sleep -Seconds 5
+}
+Remove-Item $checkFile -ErrorAction SilentlyContinue
+if (-not $live) { throw "Objava v$version je napravljena, ali $latestUrl ne daje taj APK" }
+Write-Host "Objavljeno i provereno: $latestUrl"

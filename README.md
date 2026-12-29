@@ -7,7 +7,7 @@ Aplikacija za porudžbine u ribarnici (Android 7.0 ili noviji).
 Najnovija verzija je uvek ovde:
 **https://github.com/Sogli031/zaduzenja/releases/latest**
 
-Pod „Assets" preuzmi fajl `zaduzenja-app-vX.Y.apk`.
+Pod „Assets" preuzmi fajl `zaduzenja.apk`.
 
 ## Instalacija
 

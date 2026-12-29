@@ -82,6 +82,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.rememberCoroutineScope
 import com.google.android.gms.auth.api.signin.GoogleSignIn
+import com.zaduzenja.app.azuriranje.UpdatePromptHost
+import com.zaduzenja.app.azuriranje.rememberUpdateCheck
 import com.zaduzenja.app.data.backup.CloudBackupStatus
 import com.zaduzenja.app.data.backup.GoogleDriveBackup
 import com.zaduzenja.app.data.backup.SignInState
@@ -481,6 +483,12 @@ fun AppRoot() {
             onCancel = { pendingRestore = null }
         )
     }
+
+    UpdatePromptHost(
+        firstLaunch = showWelcomeDialog,
+        otherDialogOpen = assignDialogArticle != null || messageDialog != null || showShiftReferenceDialog ||
+            showCloudDialog || overwriteConfirm != null || showRestoreOfferDialog || pendingRestore != null
+    )
 
     if (showWelcomeDialog) {
         WelcomeDialog(
@@ -2194,6 +2202,7 @@ fun CloudBackupDialog(
     onBackup: () -> Unit,
     onRestore: () -> Unit
 ) {
+    val updateCheck = rememberUpdateCheck()
     val isSignedIn = signInState is SignInState.SignedIn
     val isSyncing = syncState is SyncState.Syncing
     val email = (signInState as? SignInState.SignedIn)?.email ?: "Nije povezano"
@@ -2304,6 +2313,25 @@ fun CloudBackupDialog(
                             onDismiss()
                             onSignOut()
                         }
+                    )
+                }
+
+                RoundedButton(
+                    text = updateCheck.label,
+                    bgColor = AppColors.SurfaceTint,
+                    textColor = AppColors.TextPrimary,
+                    radius = RoundedButtonRadius.Pill,
+                    modifier = Modifier
+                        .heightIn(min = AppDimens.ButtonHeight)
+                        .fillMaxWidth(),
+                    onClick = updateCheck::check
+                )
+                updateCheck.status?.let { status ->
+                    Text(
+                        text = status,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AppColors.TextSecondary,
+                        textAlign = TextAlign.Center
                     )
                 }
 
