@@ -4,7 +4,8 @@
 # Verziju (versionCode/versionName) podigni u android\app\build.gradle.kts PRE pokretanja, pa commit i push.
 param(
     [string]$Notes,
-    [switch]$SkipPublish
+    [switch]$SkipPublish,
+    [switch]$AllowSensitive
 )
 $ErrorActionPreference = 'Stop'
 # git piše UTF-8; bez ovoga PowerShell čita opis kao OEM i kvari č, š, ž i navodnike.
@@ -91,6 +92,21 @@ if ($badging -notmatch "name='$ExpectedPackage'" -or $badging -notmatch "version
     throw "APK nije $ExpectedPackage $version`: $badging"
 }
 
+# Play Protect i tiho ažuriranje (..\CLAUDE.md, „Ažuriranje iz aplikacije i Play Protect“).
+$aaptCheck = Get-ChildItem "$env:LOCALAPPDATA\Android\Sdk\build-tools\*\aapt2.exe" | Sort-Object FullName | Select-Object -Last 1
+$apkInfo = (& $aaptCheck.FullName dump badging $apk) -join "`n"
+if ($LASTEXITCODE -ne 0) { throw 'aapt2 ne može da pročita APK' }
+$targetSdk = [int][regex]::Match($apkInfo, "targetSdkVersion:'(\d+)'").Groups[1].Value
+if ($targetSdk -lt 35) { throw "targetSdk $targetSdk je ispod 35: Android 17 ne ažurira tiho, a Play Protect upozorava" }
+if ($apkInfo -match 'application-debuggable') { throw 'APK je debuggable' }
+$apkManifest = (& $aaptCheck.FullName dump xmltree --file AndroidManifest.xml $apk) -join "`n"
+if ($LASTEXITCODE -ne 0) { throw 'aapt2 ne može da pročita manifest' }
+$sensitive = @{ 'READ_SMS' = 'permission.READ_SMS'; 'RECEIVE_SMS' = 'permission.RECEIVE_SMS'
+    'NotificationListener' = 'BIND_NOTIFICATION_LISTENER_SERVICE'; 'Accessibility' = 'BIND_ACCESSIBILITY_SERVICE' }
+$allowedSensitive = @()
+$newSensitive = @($sensitive.Keys | Where-Object { $apkManifest.Contains($sensitive[$_]) -and $_ -notin $allowedSensitive })
+if ($newSensitive -and -not $AllowSensitive) { throw "Osetljiva dozvola zbog koje Play Protect blokira: $($newSensitive -join ', ')" }
+
 New-Item -ItemType Directory -Force release-out | Out-Null
 $out = "release-out\$Name-v$version.apk"
 Copy-Item $apk $out -Force
@@ -113,10 +129,11 @@ Set-Content -Path $notesFile -Value "$Notes`n`nSHA-256 APK-a: ``$sha256```nSHA-1
 # Na GitHub ide pod stalnim imenom $Name.apk (jedini APK u release-u).
 $publishedApk = Join-Path 'release-out' "$Name.apk"
 Copy-Item $out $publishedApk -Force
-& $Gh release create "v$version" $publishedApk --repo $Repo --title "Verzija $version" --notes-file $notesFile
-if ($LASTEXITCODE -ne 0) { throw "GitHub release v$version nije napravljen" }
+# Kod i objave su u istom repozitorijumu: tag ide prvi, inače ga GitHub napravi sam pa push padne.
 & $Git push origin "v$version"
 if ($LASTEXITCODE -ne 0) { throw "Tag v$version nije push-ovan" }
+& $Gh release create "v$version" $publishedApk --repo $Repo --title "Verzija $version" --notes-file $notesFile
+if ($LASTEXITCODE -ne 0) { throw "GitHub release v$version nije napravljen" }
 
 # Provera kao iz aplikacije: releases/latest mora da daje baš ovaj APK.
 $checkFile = Join-Path $env:TEMP "check-v$version-$(Split-Path $publishedApk -Leaf)"
